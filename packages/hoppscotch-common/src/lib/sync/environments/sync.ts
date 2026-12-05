@@ -1,4 +1,5 @@
 import {
+  deleteEnvironment as deleteLocalEnvironment,
   environmentsStore,
   getGlobalVariableID,
   removeDuplicateEntry,
@@ -12,9 +13,14 @@ import { stripClientLocalValuesForWire } from "~/helpers/clientLocalVariables"
 import { getService } from "~/modules/dioc"
 import { CurrentValueService } from "~/services/current-environment-value.service"
 import { SecretEnvironmentService } from "~/services/secret-environment.service"
-import { getSyncInitFunction, StoreSyncDefinitionOf } from ".."
+import {
+  getSyncInitFunction,
+  runDispatchWithOutSyncing,
+  StoreSyncDefinitionOf,
+} from ".."
 import { createMapper } from "../mapper"
 import { platform } from "~/platform"
+import { EnvironmentOperationQueue } from "./environment-operation-queue"
 import {
   clearGlobalEnvironmentVariables,
   createUserEnvironment,
@@ -28,146 +34,169 @@ export const globalEnvironmentMapper = createMapper<number, string>()
 const secretEnvironmentService = getService(SecretEnvironmentService)
 const currentEnvironmentValueService = getService(CurrentValueService)
 
-// Tracks env ids that are still client-side temporary (`uniqueID()`) while
-// the backend create is in flight. `deleteEnvironment` skips the backend
-// call when the id is in this set — preventing a spurious 404 during the
-// create-then-delete race window. Real backend ids are never added here,
-// so deleting an already-synced env always fires the backend mutation.
-const pendingTempEnvIds = new Set<string>()
+function rollbackOptimisticEnvironment(tempId: string) {
+  const localIndex = environmentsStore.value.environments.findIndex(
+    (environment) => environment.id === tempId
+  )
+
+  if (localIndex !== -1) {
+    runDispatchWithOutSyncing(() => {
+      deleteLocalEnvironment(localIndex, tempId)
+    })
+  }
+
+  secretEnvironmentService.deleteSecretEnvironment(tempId)
+  currentEnvironmentValueService.deleteEnvironment(tempId)
+}
+
+const environmentOperations = new EnvironmentOperationQueue({
+  async createEnvironment({ name, variables }) {
+    const res = await createUserEnvironment(name, variables)
+
+    return E.isRight(res)
+      ? {
+          type: "created",
+          id: res.right.createUserEnvironment.id,
+        }
+      : {
+          type: "failed",
+          error: res.left,
+        }
+  },
+  async updateEnvironment(id, { name, variables }) {
+    const res = await updateUserEnvironment(id, name, variables)()
+    if (E.isLeft(res)) throw res.left
+  },
+  async deleteEnvironment(id) {
+    const res = await deleteUserEnvironment(id)()
+    if (E.isLeft(res)) throw res.left
+  },
+  onCreated(tempId, backendId) {
+    const localIndex = environmentsStore.value.environments.findIndex(
+      (environment) => environment.id === tempId
+    )
+
+    secretEnvironmentService.updateSecretEnvironmentID(tempId, backendId)
+    currentEnvironmentValueService.updateEnvironmentID(tempId, backendId)
+
+    // The optimistic row may already be gone (create-then-delete). Only
+    // migrate the id when the row is still present; queued deletes still run
+    // against `backendId`, so the backend row is not orphaned.
+    if (localIndex !== -1) {
+      environmentsStore.value.environments[localIndex].id = backendId
+      removeDuplicateEntry(backendId)
+    }
+  },
+  onCreateFailed(tempId, error) {
+    // Roll back the optimistic row so the editor converges with the backend
+    // (and with any other window reading the authoritative state).
+    rollbackOptimisticEnvironment(tempId)
+    console.error("[createEnvironment] backend rejected create", error)
+  },
+  onCancelled(tempId) {
+    rollbackOptimisticEnvironment(tempId)
+  },
+})
+
+const stringifyVariables = (variables: Environment["variables"] | undefined) =>
+  JSON.stringify(stripClientLocalValuesForWire(variables ?? []))
+
+const updateEnvironmentThroughQueue = (
+  environmentID: string,
+  name: string,
+  variables: Environment["variables"] | undefined
+) => {
+  const input = {
+    name,
+    variables: stringifyVariables(variables),
+  }
+
+  if (environmentOperations.hasEntry(environmentID)) {
+    void environmentOperations.update(environmentID, input)
+    return
+  }
+
+  void updateUserEnvironment(environmentID, input.name, input.variables)()
+}
 
 export const storeSyncDefinition: StoreSyncDefinitionOf<
   typeof environmentsStore
 > = {
-  async createEnvironment({ name, variables }) {
-    const lastCreatedEnvIndex = environmentsStore.value.environments.length - 1
-    const tempId = environmentsStore.value.environments[lastCreatedEnvIndex]?.id
+  async createEnvironment({ name, variables, envID }) {
+    const tempId =
+      envID ??
+      environmentsStore.value.environments[
+        environmentsStore.value.environments.length - 1
+      ]?.id
+
     if (!tempId) return
-    pendingTempEnvIds.add(tempId)
 
-    try {
-      const res = await createUserEnvironment(
-        name,
-        JSON.stringify(stripClientLocalValuesForWire(variables))
-      )
-
-      if (E.isRight(res)) {
-        const id = res.right.createUserEnvironment.id
-
-        // Use the captured `tempId` (not a re-read of the array) so the
-        // migration still works if the env list shifted during the await.
-        // Matches the pattern in `appendEnvironments` below.
-        secretEnvironmentService.updateSecretEnvironmentID(tempId, id)
-        currentEnvironmentValueService.updateEnvironmentID(tempId, id)
-
-        environmentsStore.value.environments[lastCreatedEnvIndex].id = id
-        removeDuplicateEntry(id)
-      }
-    } finally {
-      pendingTempEnvIds.delete(tempId)
-    }
-  },
-  async appendEnvironments({ envs }) {
-    const appendListLength = envs.length
-    let appendStart =
-      environmentsStore.value.environments.length - appendListLength - 1
-
-    envs.forEach((env: Environment) => {
-      const envId = ++appendStart
-
-      ;(async function () {
-        // Capture temp id before backend overwrites it — local stores were
-        // populated under this id at import time; we remap, not re-populate.
-        const tempId = environmentsStore.value.environments[envId]?.id
-        if (!tempId) return
-        pendingTempEnvIds.add(tempId)
-
-        try {
-          // Strip at the wire-write boundary even though the import caller
-          // pre-strips — `appendEnvironments` is a public store API; the
-          // invariant can't rely on callers.
-          const res = await createUserEnvironment(
-            env.name,
-            JSON.stringify(stripClientLocalValuesForWire(env.variables ?? []))
-          )
-
-          if (E.isRight(res)) {
-            const id = res.right.createUserEnvironment.id
-
-            secretEnvironmentService.updateSecretEnvironmentID(tempId, id)
-            currentEnvironmentValueService.updateEnvironmentID(tempId, id)
-
-            environmentsStore.value.environments[envId].id = id
-            removeDuplicateEntry(id)
-          } else {
-            // Backend rejected — leave local-store entries intact under
-            // `tempId` so the env in newstore (which still references
-            // `tempId`) continues to render secrets for this session.
-            // Reload will drop the env from newstore; the orphaned
-            // entries persist but are bounded (one per failed import).
-            console.error("[appendEnvironments] backend rejected create")
-          }
-        } catch (e) {
-          // Caught here so the fire-and-forget IIFE doesn't surface an
-          // "unhandled promise rejection." Same in-session preservation
-          // as the `E.isLeft` branch.
-          console.error("[appendEnvironments] backend create threw", e)
-        } finally {
-          pendingTempEnvIds.delete(tempId)
-        }
-      })()
+    await environmentOperations.startCreate(tempId, {
+      name,
+      variables: stringifyVariables(variables),
     })
   },
-  async duplicateEnvironment({ envIndex }) {
-    const environmentToDuplicate = environmentsStore.value.environments.find(
-      (_, index) => index === envIndex
-    )
-    if (!environmentToDuplicate) return
-
-    const lastCreatedEnvIndex = environmentsStore.value.environments.length - 1
-    const tempId = environmentsStore.value.environments[lastCreatedEnvIndex]?.id
-    if (!tempId) return
-    pendingTempEnvIds.add(tempId)
-
-    try {
-      const res = await createUserEnvironment(
-        `${environmentToDuplicate.name} - Duplicate`,
-        JSON.stringify(
-          stripClientLocalValuesForWire(environmentToDuplicate.variables ?? [])
-        )
+  async appendEnvironments({ envs }) {
+    // `appendEnvironments` is a public store API, so strip here as well as in
+    // the import callers that normally pre-strip.
+    await Promise.all(
+      envs.map((env: Environment) =>
+        environmentOperations.startCreate(env.id, {
+          name: env.name,
+          variables: stringifyVariables(env.variables),
+        })
       )
+    )
+  },
+  async duplicateEnvironment({ envIndex, envID }) {
+    const duplicateEnvironment = envID
+      ? environmentsStore.value.environments.find(
+          (environment) => environment.id === envID
+        )
+      : envIndex >= 0
+        ? environmentsStore.value.environments[
+            environmentsStore.value.environments.length - 1
+          ]
+        : undefined
 
-      if (E.isRight(res)) {
-        const id = res.right.createUserEnvironment.id
-        environmentsStore.value.environments[lastCreatedEnvIndex].id = id
+    if (!duplicateEnvironment?.id) return
 
-        // Duplicates start fresh on secrets per the per-entity model.
-        removeDuplicateEntry(id)
-      }
-    } finally {
-      pendingTempEnvIds.delete(tempId)
-    }
+    await environmentOperations.startCreate(duplicateEnvironment.id, {
+      name: duplicateEnvironment.name,
+      variables: stringifyVariables(duplicateEnvironment.variables),
+    })
   },
   updateEnvironment({ envIndex, updatedEnv }) {
-    const backendId = environmentsStore.value.environments[envIndex].id
-    if (backendId) {
-      updateUserEnvironment(
-        backendId,
-        updatedEnv.name,
-        JSON.stringify(
-          stripClientLocalValuesForWire(updatedEnv.variables ?? [])
-        )
-      )()
-    }
+    const environmentID =
+      environmentsStore.value.environments[envIndex]?.id ?? updatedEnv.id
+
+    if (!environmentID) return
+
+    updateEnvironmentThroughQueue(
+      environmentID,
+      updatedEnv.name,
+      updatedEnv.variables
+    )
+  },
+  renameEnvironment({ envIndex, newName }) {
+    const environment = environmentsStore.value.environments[envIndex]
+    if (!environment?.id) return
+
+    updateEnvironmentThroughQueue(
+      environment.id,
+      newName,
+      environment.variables
+    )
   },
   async deleteEnvironment({ envID }) {
-    // Skip when the id belongs to an env whose backend create is still in
-    // flight — sending the temp `uniqueID()` would 404 and the backend
-    // create would still complete, orphaning a row. Already-synced envs
-    // are never in `pendingTempEnvIds`, so this only filters the race
-    // window; normal deletes fire the backend mutation.
-    if (envID && !pendingTempEnvIds.has(envID)) {
-      await deleteUserEnvironment(envID)()
+    if (!envID) return
+
+    if (environmentOperations.hasEntry(envID)) {
+      await environmentOperations.delete(envID)
+      return
     }
+
+    await deleteUserEnvironment(envID)()
   },
   setGlobalVariables({ entries }) {
     const backendId = getGlobalVariableID()

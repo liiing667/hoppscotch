@@ -300,10 +300,9 @@ const removeSelectedEnvironment = () => {
   if (selectedEnvIndex?.type === "NO_ENV_SELECTED") return
 
   if (selectedEnvIndex?.type === "MY_ENV") {
-    // Pass envID so the selfhost sync handler can call the backend delete
-    // for already-synced envs. The handler internally guards against the
-    // create-window race (`pendingTempEnvIds` set in `sync.ts`) so a temp
-    // `uniqueID()` here won't 404; only real backend ids reach the wire.
+    // Pass envID so the selfhost sync handler can resolve the row after the
+    // local delete, and so a delete issued during an in-flight create can be
+    // queued behind that create instead of sending a temporary id.
     const envID =
       environmentsStore.value.environments[selectedEnvIndex.index]?.id
     deleteEnvironment(selectedEnvIndex.index, envID)

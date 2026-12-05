@@ -120,7 +120,7 @@ const dispatchers = defineDispatchers({
   },
   duplicateEnvironment(
     { environments }: EnvironmentStore,
-    { envIndex }: { envIndex: number }
+    { envIndex, envID }: { envIndex: number; envID?: string }
   ) {
     const newEnvironment = environments.find((_, index) => index === envIndex)
     if (!newEnvironment) {
@@ -134,7 +134,7 @@ const dispatchers = defineDispatchers({
         ...environments,
         {
           ...cloneDeep(newEnvironment),
-          id: uniqueID(),
+          id: envID ?? uniqueID(),
           name: `${newEnvironment.name} - Duplicate`,
         },
       ],
@@ -853,31 +853,45 @@ export function createEnvironment(
   variables?: Environment["variables"],
   envID?: string
 ) {
+  // Generate the optimistic id here and pass it through the dispatch payload.
+  // The sync layer uses this exact id to correlate create/update/delete
+  // operations; otherwise "last environment in the array" can point at the
+  // wrong row when another create is dispatched while this one is in flight.
+  const optimisticEnvID = envID ?? uniqueID()
+
   environmentsStore.dispatch({
     dispatcher: "createEnvironment",
     payload: {
       name: envName,
       variables: variables ?? [],
-      envID,
+      envID: optimisticEnvID,
     },
   })
 }
 
 export function duplicateEnvironment(envIndex: number) {
+  const optimisticEnvID = uniqueID()
+
   environmentsStore.dispatch({
     dispatcher: "duplicateEnvironment",
     payload: {
       envIndex,
+      envID: optimisticEnvID,
     },
   })
 }
 
 export function deleteEnvironment(envIndex: number, envID?: string) {
+  // Capture the id before the store mutation removes the row. Sync runs after
+  // the mutation, so `envIndex` alone is no longer enough to resolve the id.
+  const environmentID =
+    envID ?? environmentsStore.value.environments[envIndex]?.id
+
   environmentsStore.dispatch({
     dispatcher: "deleteEnvironment",
     payload: {
       envIndex,
-      envID,
+      envID: environmentID,
     },
   })
 }
