@@ -1,0 +1,12 @@
+mutation ResendTeamInvitation($inviteID: ID!) {
+  resendTeamInvitation(inviteID: $inviteID) {
+    id
+    status
+    version
+    deliveryStatus
+    deliveryAttemptCount
+    lastDeliveryError
+    lastDeliveryAttemptAt
+    deliveredAt
+  }
+}

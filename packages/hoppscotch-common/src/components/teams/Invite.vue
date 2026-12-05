@@ -80,8 +80,23 @@
                 <span class="truncate">{{ invitee.email }}</span>
               </p>
               <p class="ml-8 mt-1 text-secondaryLight text-tiny">
-                {{ getErrorMessage(invitee.error) }}
+                {{
+                  invitee.deliveryError ??
+                  (invitee.error
+                    ? getErrorMessage(invitee.error)
+                    : t("team.email_delivery_failed"))
+                }}
               </p>
+              <HoppButtonSecondary
+                v-if="invitee.invitationID"
+                outline
+                filled
+                :icon="IconRefreshCw"
+                class="ml-8 mt-2 rounded-md"
+                :label="t('team.resend_invite')"
+                :loading="resendingInvitationID === invitee.invitationID"
+                @click="resendFailedInvite(invitee)"
+              />
             </div>
           </div>
         </div>
@@ -128,10 +143,24 @@
                   class="flex flex-1 bg-transparent px-4 py-2 text-secondaryLight"
                   :placeholder="`${t('team.permissions')}`"
                   :name="'value' + index"
-                  :value="invitee.inviteeRole"
+                  :value="
+                    invitee.deliveryStatus === 'FAILED'
+                      ? `${invitee.inviteeRole} · FAILED`
+                      : invitee.inviteeRole
+                  "
                   readonly
                 />
                 <div class="flex">
+                  <HoppButtonSecondary
+                    v-if="invitee.deliveryStatus === 'FAILED'"
+                    v-tippy="{ theme: 'tooltip' }"
+                    outline
+                    :icon="IconRefreshCw"
+                    class="rounded-md"
+                    :title="t('team.resend_invite')"
+                    :loading="isLoadingIndex === index"
+                    @click="resendInvitee(invitee.id, index)"
+                  />
                   <HoppButtonSecondary
                     v-tippy="{ theme: 'tooltip' }"
                     outline
@@ -152,7 +181,7 @@
                     :icon="IconTrash"
                     color="red"
                     :loading="isLoadingIndex === index"
-                    @click="removeInvitee(invitee.id, index)"
+                    @click="removeInvitee(invitee.id, index, invitee.version)"
                   />
                 </div>
               </div>
@@ -409,6 +438,7 @@ import {
 import {
   createTeamInvitation,
   CreateTeamInvitationErrors,
+  resendTeamInvitation,
   revokeTeamInvitation,
 } from "../../helpers/backend/mutations/TeamInvitation"
 import { Email, EmailCodec } from "../../helpers/backend/types/Email"
@@ -429,6 +459,7 @@ import IconCircleDot from "~icons/lucide/circle-dot"
 import IconCopy from "~icons/lucide/copy"
 import IconMailCheck from "~icons/lucide/mail-check"
 import IconPlus from "~icons/lucide/plus"
+import IconRefreshCw from "~icons/lucide/refresh-cw"
 import IconTrash from "~icons/lucide/trash"
 
 const copyIcons: Record<string, Ref<typeof IconCopy | typeof IconCheck>> = {}
@@ -547,15 +578,76 @@ watch(
 
 const isLoadingIndex = ref<null | number>(null)
 
-const removeInvitee = async (id: string, index: number) => {
+const removeInvitee = async (id: string, index: number, version: number) => {
   isLoadingIndex.value = index
-  const result = await revokeTeamInvitation(id)()
+  const result = await revokeTeamInvitation(id, version)()
   if (E.isLeft(result)) {
     toast.error(`${t("error.something_went_wrong")}`)
   } else {
     toast.success(`${t("team.member_removed")}`)
   }
   isLoadingIndex.value = null
+}
+
+const resendInvitee = async (id: string, index: number) => {
+  isLoadingIndex.value = index
+  const result = await resendTeamInvitation(id)()
+  if (E.isLeft(result)) {
+    toast.error(`${t("error.something_went_wrong")}`)
+  } else if (
+    result.right.resendTeamInvitation.deliveryStatus === "FAILED"
+  ) {
+    toast.error(
+      result.right.resendTeamInvitation.lastDeliveryError ??
+        t("team.email_delivery_failed")
+    )
+  } else {
+    toast.success(`${t("team.invite_resent")}`)
+  }
+  isLoadingIndex.value = null
+}
+
+const resendingInvitationID = ref<string | null>(null)
+
+const resendFailedInvite = async (invitee: SendInvitesErrorType) => {
+  if (!invitee.invitationID) return
+
+  resendingInvitationID.value = invitee.invitationID
+  const result = await resendTeamInvitation(invitee.invitationID)()
+  const index = sendInvitesResult.value.indexOf(invitee)
+
+  if (E.isLeft(result)) {
+    toast.error(`${t("error.something_went_wrong")}`)
+  } else {
+    const invitation = result.right.resendTeamInvitation
+    if (index !== -1) {
+      sendInvitesResult.value[index] =
+        invitation.deliveryStatus === "SENT"
+          ? {
+              email: invitee.email,
+              status: "success",
+              invitationID: invitee.invitationID,
+              deliveryStatus: invitation.deliveryStatus,
+            }
+          : {
+              email: invitee.email,
+              status: "error",
+              invitationID: invitee.invitationID,
+              deliveryError:
+                invitation.lastDeliveryError ??
+                t("team.email_delivery_failed"),
+            }
+    }
+
+    if (invitation.deliveryStatus === "SENT") {
+      toast.success(`${t("team.invite_resent")}`)
+    } else {
+      toast.error(
+        invitation.lastDeliveryError ?? t("team.email_delivery_failed")
+      )
+    }
+  }
+  resendingInvitationID.value = null
 }
 
 const newInvites = ref<Array<{ key: string; value: TeamAccessRole }>>([
@@ -601,12 +693,15 @@ type SendInvitesErrorType =
   | {
       email: Email
       status: "error"
-      error: GQLError<CreateTeamInvitationErrors>
+      error?: GQLError<CreateTeamInvitationErrors>
+      deliveryError?: string
+      invitationID?: string
     }
   | {
       email: Email
       status: "success"
       invitationID: string
+      deliveryStatus?: string
     }
 
 const sendInvitesResult = ref<Array<SendInvitesErrorType>>([])
@@ -657,11 +752,22 @@ const sendInvites = async () => {
                 email: newInvites.value[i].key as Email,
                 error: err,
               }),
-              (invitation) => ({
-                status: "success" as const,
-                email: newInvites.value[i].key as Email,
-                invitationID: invitation.id,
-              })
+              (invitation) =>
+                invitation.deliveryStatus === "FAILED"
+                  ? {
+                      status: "error" as const,
+                      email: newInvites.value[i].key as Email,
+                      invitationID: invitation.id,
+                      deliveryError:
+                        invitation.lastDeliveryError ??
+                        t("team.email_delivery_failed"),
+                    }
+                  : {
+                      status: "success" as const,
+                      email: newInvites.value[i].key as Email,
+                      invitationID: invitation.id,
+                      deliveryStatus: invitation.deliveryStatus,
+                    }
             )
           )
         ),

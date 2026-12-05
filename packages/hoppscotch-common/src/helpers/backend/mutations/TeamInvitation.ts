@@ -3,6 +3,9 @@ import * as TE from "fp-ts/TaskEither"
 import { platform } from "~/platform"
 import { runMutation } from "../GQLClient"
 import {
+  ResendTeamInvitationDocument,
+  ResendTeamInvitationMutation,
+  ResendTeamInvitationMutationVariables,
   RevokeTeamInvitationDocument,
   RevokeTeamInvitationMutation,
   RevokeTeamInvitationMutationVariables,
@@ -20,7 +23,9 @@ export type CreateTeamInvitationErrors =
   | "legacy_workspace/migration_in_progress"
 
 type RevokeTeamInvitationErrors =
-  "team/not_required_role" | "team_invite/no_invite_found"
+  | "team/not_required_role"
+  | "team_invite/no_invite_found"
+  | "team_invite/state_changed"
 
 type AcceptTeamInvitationErrors =
   | "team_invite/no_invite_found"
@@ -43,14 +48,27 @@ export const createTeamInvitation = (
   )
 }
 
-export const revokeTeamInvitation = (inviteID: string) =>
+export const revokeTeamInvitation = (inviteID: string, version?: number) =>
   runMutation<
     RevokeTeamInvitationMutation,
     RevokeTeamInvitationMutationVariables,
     RevokeTeamInvitationErrors
   >(RevokeTeamInvitationDocument, {
     inviteID,
+    version,
   })
 
-export const acceptTeamInvitation = (inviteID: string) =>
-  platform.backend.acceptTeamInvitation<AcceptTeamInvitationErrors>(inviteID)
+export const resendTeamInvitation = (inviteID: string) =>
+  runMutation<
+    ResendTeamInvitationMutation,
+    ResendTeamInvitationMutationVariables,
+    "team_invite/no_invite_found"
+  >(ResendTeamInvitationDocument, {
+    inviteID,
+  })
+
+export const acceptTeamInvitation = (inviteID: string, version?: number) =>
+  platform.backend.acceptTeamInvitation<AcceptTeamInvitationErrors>(
+    inviteID,
+    version
+  )

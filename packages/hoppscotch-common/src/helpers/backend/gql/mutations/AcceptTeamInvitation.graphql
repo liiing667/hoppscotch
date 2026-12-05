@@ -1,5 +1,5 @@
-mutation AcceptTeamInvitation($inviteID: ID!) {
-  acceptTeamInvitation(inviteID: $inviteID) {
+mutation AcceptTeamInvitation($inviteID: ID!, $version: Int) {
+  acceptTeamInvitation(inviteID: $inviteID, version: $version) {
     membershipID
     role
     user {

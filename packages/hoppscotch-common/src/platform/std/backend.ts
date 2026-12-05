@@ -121,7 +121,8 @@ export const createTeamInvitation = <CreateTeamInvitationErrors extends string>(
 }
 
 export const acceptTeamInvitation = <AcceptTeamInvitationErrors extends string>(
-  inviteID: string
+  inviteID: string,
+  version?: number
 ) => {
   return runMutation<
     AcceptTeamInvitationMutation,
@@ -129,6 +130,7 @@ export const acceptTeamInvitation = <AcceptTeamInvitationErrors extends string>(
     AcceptTeamInvitationErrors
   >(AcceptTeamInvitationDocument, {
     inviteID,
+    version,
   })
 }
 

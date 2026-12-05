@@ -60,17 +60,65 @@ model TeamMember {
   @@unique([teamID, userUid])
 }
 
-model TeamInvitation {
-  id           String         @id @default(cuid())
-  teamID       String
-  creatorUid   String
-  inviteeEmail String
-  inviteeRole  TeamAccessRole
+enum TeamInvitationStatus {
+  ACTIVE
+  REVOKED
+  ACCEPTED
+}
 
-  team Team @relation(fields: [teamID], references: [id], onDelete: Cascade)
+enum InvitationDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum InvitationDeliveryAttemptStatus {
+  SUCCEEDED
+  FAILED
+}
+
+model TeamInvitation {
+  id             String                   @id @default(cuid())
+  teamID         String
+  creatorUid     String
+  inviteeEmail   String
+  inviteeRole    TeamAccessRole
+  status         TeamInvitationStatus     @default(ACTIVE)
+  version        Int                      @default(0)
+  deliveryStatus InvitationDeliveryStatus @default(PENDING)
+
+  deliveryAttemptCount Int       @default(0)
+  lastDeliveryError    String?
+  lastDeliveryAttemptAt DateTime? @db.Timestamptz(3)
+  deliveredAt          DateTime? @db.Timestamptz(3)
+  revokedAt            DateTime? @db.Timestamptz(3)
+  acceptedAt           DateTime? @db.Timestamptz(3)
+  acceptedByUid        String?
+  createdAt            DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(3)
+
+  team             Team                            @relation(fields: [teamID], references: [id], onDelete: Cascade)
+  deliveryAttempts TeamInvitationDeliveryAttempt[]
 
   @@unique([teamID, inviteeEmail])
   @@index([teamID])
+  @@index([teamID, status])
+}
+
+model TeamInvitationDeliveryAttempt {
+  id           String                       @id @default(cuid())
+  invitationID String
+  status       InvitationDeliveryAttemptStatus
+  provider     String                       @default("smtp")
+  attemptedAt  DateTime                     @default(now()) @db.Timestamptz(3)
+  messageId    String?
+  errorCode    String?
+  errorMessage String?
+  durationMs   Int                          @default(0)
+
+  invitation TeamInvitation @relation(fields: [invitationID], references: [id], onDelete: Cascade)
+
+  @@index([invitationID, attemptedAt])
 }
 
 model TeamCollection {

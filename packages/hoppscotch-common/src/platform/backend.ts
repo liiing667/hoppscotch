@@ -68,7 +68,8 @@ export type BackendPlatformDef = {
   >
 
   acceptTeamInvitation: <AcceptTeamInvitationErrors extends string>(
-    inviteID: string
+    inviteID: string,
+    version?: number
   ) => TE.TaskEither<
     GQLError<AcceptTeamInvitationErrors>,
     AcceptTeamInvitationMutation

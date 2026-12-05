@@ -358,6 +358,14 @@ export const TEAM_INVITE_MEMBER_HAS_INVITE =
 export const TEAM_INVITE_NO_INVITE_FOUND =
   'team_invite/no_invite_found' as const;
 
+/**
+ * The invitation was changed by another request after the caller read its
+ * lifecycle version. The caller should refresh the invitation and retry.
+ * (TeamInvitationService)
+ */
+export const TEAM_INVITE_STATE_CHANGED =
+  'team_invite/state_changed' as const;
+
 export const TEAM_INVITE_ALREADY_MEMBER = 'team_invite/already_member' as const;
 
 export const TEAM_INVITE_EMAIL_DO_NOT_MATCH =

@@ -1,6 +1,7 @@
 import {
   Args,
   ID,
+  Int,
   Mutation,
   Parent,
   Query,
@@ -8,7 +9,10 @@ import {
   Resolver,
   Subscription,
 } from '@nestjs/graphql';
-import { TeamInvitation } from './team-invitation.model';
+import {
+  TeamInvitation,
+  TeamInvitationDeliveryAttempt,
+} from './team-invitation.model';
 import { TeamInvitationService } from './team-invitation.service';
 import { pipe } from 'fp-ts/function';
 import * as TE from 'fp-ts/TaskEither';
@@ -110,8 +114,29 @@ export class TeamInvitationResolver {
     return teamInvitation.right;
   }
 
+  @Mutation(() => TeamInvitation, {
+    description:
+      'Re-sends an existing active invitation without changing its lifecycle version',
+  })
+  @UseGuards(GqlAuthGuard, TeamInviteTeamOwnerGuard)
+  @RequiresTeamRole(TeamAccessRole.OWNER)
+  async resendTeamInvitation(
+    @Args({
+      name: 'inviteID',
+      type: () => ID,
+      description: 'ID of the invite to resend',
+    })
+    inviteID: string,
+  ): Promise<TeamInvitation> {
+    const teamInvitation =
+      await this.teamInvitationService.resendInvitation(inviteID);
+    if (E.isLeft(teamInvitation)) throwErr(teamInvitation.left);
+    return teamInvitation.right;
+  }
+
   @Mutation(() => Boolean, {
-    description: 'Revokes an invitation and deletes it',
+    description:
+      'Revokes the ACTIVE version of an invitation. Stale versions are rejected.',
   })
   @UseGuards(GqlAuthGuard, TeamInviteTeamOwnerGuard)
   @RequiresTeamRole(TeamAccessRole.OWNER)
@@ -122,9 +147,16 @@ export class TeamInvitationResolver {
       description: 'ID of the invite to revoke',
     })
     inviteID: string,
+    @Args({
+      name: 'version',
+      type: () => Int,
+      nullable: true,
+      description: 'Lifecycle version of the invitation being revoked',
+    })
+    version?: number,
   ): Promise<true> {
     const isRevoked =
-      await this.teamInvitationService.revokeInvitation(inviteID);
+      await this.teamInvitationService.revokeInvitation(inviteID, version);
     if (E.isLeft(isRevoked)) throwErr(isRevoked.left);
     return true;
   }
@@ -141,13 +173,31 @@ export class TeamInvitationResolver {
       description: 'ID of the Invite to accept',
     })
     inviteID: string,
+    @Args({
+      name: 'version',
+      type: () => Int,
+      nullable: true,
+      description: 'Lifecycle version of the invitation being accepted',
+    })
+    version?: number,
   ): Promise<TeamMember> {
     const teamMember = await this.teamInvitationService.acceptInvitation(
       inviteID,
       user,
+      version,
     );
     if (E.isLeft(teamMember)) throwErr(teamMember.left);
     return teamMember.right;
+  }
+
+  @ResolveField(() => [TeamInvitationDeliveryAttempt], {
+    complexity: 5,
+    description: 'Retained delivery attempts for this invitation',
+  })
+  deliveryAttempts(
+    @Parent() teamInvitation: TeamInvitation,
+  ): Promise<TeamInvitationDeliveryAttempt[]> {
+    return this.teamInvitationService.getDeliveryAttempts(teamInvitation.id);
   }
 
   // Subscriptions

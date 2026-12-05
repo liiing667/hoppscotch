@@ -1,6 +1,8 @@
 query GetInviteDetails($inviteID: ID!) {
   teamInvitation(inviteID: $inviteID) {
     id
+    status
+    version
     inviteeEmail
     inviteeRole
     team {

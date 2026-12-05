@@ -5,6 +5,12 @@ query GetPendingInvites($teamID: ID!) {
       inviteeRole
       inviteeEmail
       id
+      status
+      version
+      deliveryStatus
+      deliveryAttemptCount
+      lastDeliveryError
+      lastDeliveryAttemptAt
     }
   }
 }

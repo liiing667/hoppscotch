@@ -5,5 +5,10 @@ mutation CreateTeamInvitation($inviteeEmail: String!, $inviteeRole: TeamAccessRo
     creatorUid
     inviteeEmail
     inviteeRole
+    status
+    version
+    deliveryStatus
+    deliveryAttemptCount
+    lastDeliveryError
   }
 }

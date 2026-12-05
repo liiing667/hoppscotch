@@ -228,8 +228,14 @@ const t = useI18n()
 
 const joinTeam = () => {
   loading.value = true
+  const version =
+    E.isRight(inviteDetails.data) &&
+    inviteDetails.data.right.teamInvitation
+      ? inviteDetails.data.right.teamInvitation.version
+      : undefined
+
   pipe(
-    acceptTeamInvitation(inviteID.value),
+    acceptTeamInvitation(inviteID.value, version),
     TE.matchW(
       (err) => {
         loading.value = false
