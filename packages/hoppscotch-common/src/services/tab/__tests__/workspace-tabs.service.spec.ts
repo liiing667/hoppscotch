@@ -336,4 +336,91 @@ describe("WorkspaceTabsService", () => {
       ).toEqual([])
     })
   })
+
+  describe("workspace identity restoration", () => {
+    it("restores snapshot and per-tab workspace handles alongside protocol drafts", () => {
+      const service = makeService()
+      const teamWorkspace = {
+        type: "team" as const,
+        teamID: "team-1",
+        teamName: "Acme Team",
+        role: "OWNER" as const,
+      }
+
+      service.loadTabsFromPersistedState({
+        lastActiveTabID: "tab-team-1",
+        workspace: teamWorkspace,
+        orderedDocs: [
+          {
+            tabID: "tab-team-1",
+            workspaceHandle: teamWorkspace,
+            protocolDrafts: {
+              gql: {
+                isDirty: true,
+                request: {
+                  v: "1",
+                  name: "GraphQL draft",
+                  query: "{ hello }",
+                  variables: "{}",
+                  headers: [],
+                  auth: { authType: "none", authActive: true },
+                },
+              },
+            },
+            doc: {
+              type: "request",
+              request: getDefaultRESTRequest(),
+              isDirty: false,
+            },
+          },
+        ],
+      })
+
+      const tab = service.getTabRef("tab-team-1").value
+      expect(tab.workspaceHandle).toEqual(teamWorkspace)
+      expect(service.restoredWorkspace.value).toEqual(teamWorkspace)
+      expect(service.attachedWorkspace.value).toEqual(teamWorkspace)
+      expect(service.getProtocolDraft("tab-team-1")?.gql?.isDirty).toBe(true)
+
+      const persisted = service.persistableTabState.value
+      expect(persisted.workspace).toEqual(teamWorkspace)
+      expect(persisted.orderedDocs[0].workspaceHandle).toEqual(teamWorkspace)
+      expect(persisted.orderedDocs[0].protocolDrafts?.gql?.isDirty).toBe(true)
+      // Response cleanup remains the responsibility of the serializer: the
+      // persisted request document always has response removed in production.
+      expect(persisted.orderedDocs[0].doc.type).toBe("request")
+    })
+
+    it("back-fills legacy entries without a handle from the restored snapshot scope", () => {
+      const service = makeService()
+
+      service.restoreWorkspaceIdentity({
+        type: "team",
+        teamID: "team-legacy",
+        teamName: "",
+        role: null,
+      })
+
+      service.loadTabsFromPersistedState({
+        lastActiveTabID: "tab-legacy",
+        orderedDocs: [
+          {
+            tabID: "tab-legacy",
+            doc: {
+              type: "request",
+              request: getDefaultRESTRequest(),
+              isDirty: false,
+            },
+          },
+        ],
+      })
+
+      expect(service.getTabRef("tab-legacy").value.workspaceHandle).toEqual({
+        type: "team",
+        teamID: "team-legacy",
+        teamName: "",
+        role: null,
+      })
+    })
+  })
 })

@@ -104,6 +104,11 @@ import {
   CurrentSortOption,
   CurrentSortValuesService,
 } from "../current-sort.service"
+import {
+  inferLegacyTabWorkspace,
+  migrateWorkspaceTabsSnapshot,
+  normalizeWorkspaceIdentity,
+} from "./workspace-tab-migration"
 
 export const STORE_NAMESPACE = "persistence.v1"
 
@@ -245,6 +250,55 @@ const migrations: Migration[] = [
       }
     },
   },
+  {
+    // Older unified-tab snapshots persisted documents and protocol drafts but
+    // not workspace identity. Reconstruct team scope from REMEMBERED_TEAM_ID
+    // (or team save contexts) and stamp both snapshot and per-tab handles.
+    version: 3,
+    migrate: async () => {
+      const [tabsResult, localStateResult] = await Promise.all([
+        Store.get<unknown>(STORE_NAMESPACE, STORE_KEYS.REST_TABS),
+        Store.get<{ REMEMBERED_TEAM_ID?: string }>(
+          STORE_NAMESPACE,
+          STORE_KEYS.LOCAL_STATE
+        ),
+      ])
+
+      if (E.isLeft(tabsResult) || !tabsResult.right) return
+
+      const rememberedTeamID = E.isRight(localStateResult)
+        ? localStateResult.right?.REMEMBERED_TEAM_ID
+        : undefined
+
+      const migration = migrateWorkspaceTabsSnapshot(
+        tabsResult.right,
+        rememberedTeamID
+      )
+      if (!migration.changed) return
+
+      const backupResult = await Store.set(
+        STORE_NAMESPACE,
+        `${STORE_KEYS.REST_TABS}-pre-v3-workspace-backup`,
+        tabsResult.right
+      )
+      if (E.isLeft(backupResult)) {
+        throw new Error(
+          `[v3 migration] failed to write pre-workspace backup: ${backupResult.left.kind}: ${backupResult.left.message}`
+        )
+      }
+
+      const writeResult = await Store.set(
+        STORE_NAMESPACE,
+        STORE_KEYS.REST_TABS,
+        migration.state
+      )
+      if (E.isLeft(writeResult)) {
+        throw new Error(
+          `[v3 migration] failed to write workspace identity: ${writeResult.left.kind}: ${writeResult.left.message}`
+        )
+      }
+    },
+  },
 ]
 
 /**
@@ -304,7 +358,7 @@ export class PersistenceService extends Service {
     )
     const perhapsVersion = E.isRight(versionResult) ? versionResult.right : "0"
     const currentVersion = perhapsVersion ?? "0"
-    const targetVersion = "2"
+    const targetVersion = "3"
 
     if (currentVersion !== targetVersion) {
       try {
@@ -1074,13 +1128,51 @@ export class PersistenceService extends Service {
 
     try {
       if (E.isRight(loadResult) && loadResult.right) {
+        const localStateResult = await Store.get<{
+          REMEMBERED_TEAM_ID?: string
+        }>(STORE_NAMESPACE, STORE_KEYS.LOCAL_STATE)
+        const rememberedTeamID = E.isRight(localStateResult)
+          ? localStateResult.right?.REMEMBERED_TEAM_ID
+          : undefined
+
+        // Runtime safety net for snapshots that did not pass through the v3
+        // startup migration (e.g. a store copied from another profile).
+        const workspaceMigration = migrateWorkspaceTabsSnapshot(
+          loadResult.right,
+          rememberedTeamID
+        )
+        const migratedTabs = workspaceMigration.state
+
+        if (workspaceMigration.changed) {
+          const migrationWriteResult = await Store.set(
+            STORE_NAMESPACE,
+            STORE_KEYS.REST_TABS,
+            migratedTabs
+          )
+          if (E.isLeft(migrationWriteResult)) {
+            console.error(
+              `Failed migrating workspace identity for ${STORE_KEYS.REST_TABS}:`,
+              migrationWriteResult.left
+            )
+          }
+        }
+
+        const restoredWorkspace =
+          normalizeWorkspaceIdentity(
+            (migratedTabs as { workspace?: unknown }).workspace
+          ) ?? inferLegacyTabWorkspace(migratedTabs, rememberedTeamID)
+        this.workspaceTabsService.restoreWorkspaceIdentity?.(
+          restoredWorkspace
+        )
+
         // Correcting the request schema for broken data
         const orderedDocs = fixBrokenRequestVersion(
-          cloneDeep(loadResult.right.orderedDocs) ?? []
+          cloneDeep((migratedTabs as { orderedDocs?: unknown[] }).orderedDocs) ??
+            []
         )
 
         const transformedTabs = {
-          ...loadResult.right,
+          ...migratedTabs,
           orderedDocs,
         }
         const result = WORKSPACE_TABS_STATE_SCHEMA.safeParse(transformedTabs)
@@ -1101,7 +1193,9 @@ export class PersistenceService extends Service {
             JSON.stringify(loadResult.right)
           )
           // NOTE: Still loading data to match legacy behavior
-          this.workspaceTabsService.loadTabsFromPersistedState(loadResult.right)
+          this.workspaceTabsService.loadTabsFromPersistedState(
+            migratedTabs as PersistableTabState<HoppTabDocument>
+          )
         }
       }
     } catch (_e) {

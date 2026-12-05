@@ -741,10 +741,10 @@ describe("PersistenceService", () => {
           expect.stringContaining('"response":"null"')
         )
 
-        // Schema version bumps to 2, so the migration won't run again.
+        // Schema version bumps to 3, so the v2 and v3 migrations won't run again.
         expect(setItemSpy).toHaveBeenCalledWith(
           schemaVersionKey,
-          expect.stringMatching(/"data":"2"/)
+          expect.stringMatching(/"data":"3"/)
         )
 
         // No Zod-failure backup since the migration repaired the shape
@@ -768,10 +768,10 @@ describe("PersistenceService", () => {
           expect.anything()
         )
 
-        // Schema version still bumps to 2 so the migration is recorded as run.
+        // Schema version still bumps to 3 so the migrations are recorded as run.
         expect(setItemSpy).toHaveBeenCalledWith(
           schemaVersionKey,
-          expect.stringMatching(/"data":"2"/)
+          expect.stringMatching(/"data":"3"/)
         )
       })
 

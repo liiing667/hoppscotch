@@ -517,7 +517,7 @@ const workspace = workspaceService.currentWorkspace
 const workspaceName = computed(() => {
   return workspace.value.type === "personal"
     ? t("workspace.personal")
-    : workspace.value.teamName
+    : workspace.value.teamName || t("workspace.team")
 })
 
 const refetchTeams = () => {

@@ -684,12 +684,41 @@ const GQLTabResponseEventSchema = z.union([
     .passthrough(),
 ])
 
+export const WorkspaceIdentitySchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("personal"),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("team"),
+      teamID: z.string().min(1),
+      // Name/role are display/session metadata. Old migrated snapshots only
+      // know the team ID; the switcher resolves the rest from the team list.
+      teamName: z.string().optional(),
+      role: z
+        .enum(["EDITOR", "OWNER", "VIEWER"])
+        .nullable()
+        .optional(),
+    })
+    .strict(),
+])
+
+export type PersistedWorkspaceIdentity = z.infer<typeof WorkspaceIdentitySchema>
+
 export const WORKSPACE_TABS_STATE_SCHEMA = z
   .object({
     lastActiveTabID: z.string(),
+    // Snapshot-level workspace identity. Absent in snapshots written before
+    // the team/personal scope was persisted; the v3 migration reconstructs it.
+    workspace: z.optional(WorkspaceIdentitySchema),
     orderedDocs: z.array(
       z.object({
         tabID: z.string(),
+        // Per-tab scope captured when the tab was created/restored. Older
+        // entries omit it and are back-filled by the workspace migration.
+        workspaceHandle: z.optional(WorkspaceIdentitySchema),
         // Opposite-protocol shadow drafts from the protocol switcher —
         // modeled explicitly because safeParse strips unknown keys
         protocolDrafts: z.optional(

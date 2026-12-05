@@ -52,6 +52,12 @@ export type HoppTab<Doc> = {
 
 export type PersistableTabState<Doc> = {
   lastActiveTabID: string
+  /**
+   * The workspace scope of this snapshot. Older snapshots omit this field;
+   * `migrateWorkspaceTabsSnapshot` reconstructs it from the remembered team
+   * and/or team save contexts.
+   */
+  workspace?: Workspace
   orderedDocs: Array<{
     tabID: string
     doc: Doc
@@ -60,6 +66,12 @@ export type PersistableTabState<Doc> = {
      * so a protocol switch's unsaved draft survives a page refresh.
      */
     protocolDrafts?: ProtocolDrafts
+    /**
+     * The workspace this restored tab belongs to. Absent only in snapshots
+     * written before workspace identity was persisted; those are migrated
+     * before the tab service loads them.
+     */
+    workspaceHandle?: Workspace
   }>
 }
 

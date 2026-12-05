@@ -34,6 +34,17 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
   })
   public readonly attachedWorkspace = readonly(this._attachedWorkspace)
 
+  /**
+   * Workspace identity recovered from the persisted tab snapshot. The
+   * `WorkspaceService` watches this readonly ref and restores its switcher
+   * selection during cold boot, while `_attachedWorkspace` keeps the tab
+   * strip's creation/restore tagging aligned with that scope.
+   */
+  private readonly _restoredWorkspace: Ref<Workspace | undefined> = ref<
+    Workspace | undefined
+  >(undefined)
+  public readonly restoredWorkspace = readonly(this._restoredWorkspace)
+
   // TODO: Moving this to `onServiceInit` breaks `persistableTabState`
   // Figure out how to fix this
   constructor(c: Container) {
@@ -64,13 +75,9 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
    *   persistence before any workspace was attached) get back-filled with
    *   `workspace`.
    *
-   * `workspaceHandle` is intentionally NOT persisted: if the user reloads
-   * with team-A tabs persisted, those tabs come back tagged with whatever
-   * workspace is active at restore time — typically `personal` since
-   * `WorkspaceService` doesn't currently persist `_currentWorkspace`.
-   * Cross-workspace tab fidelity across cold boots is therefore
-   * approximate. If full fidelity becomes a requirement, persist
-   * `workspaceHandle` alongside the tab document and migrate the schema.
+   * `workspaceHandle` is persisted with each tab snapshot. Older snapshots
+   * without it are migrated before load; missing handles still fall back to
+   * the workspace active during restore.
    */
   public attachToWorkspace(workspace: Workspace) {
     this._attachedWorkspace.value = workspace
@@ -79,6 +86,19 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
       if (stored && !stored.workspaceHandle) {
         stored.workspaceHandle = workspace
       }
+    }
+  }
+
+  /**
+   * Publishes the workspace identity migrated/restored from `restTabs`.
+   * Unlike `attachToWorkspace`, this does not rebrand tabs that already carry
+   * an explicit per-tab `workspaceHandle`; it only updates the snapshot scope
+   * used for future tabs and the workspace switcher restoration signal.
+   */
+  public restoreWorkspaceIdentity(workspace?: Workspace): void {
+    this._restoredWorkspace.value = workspace
+    if (workspace) {
+      this._attachedWorkspace.value = workspace
     }
   }
 
@@ -100,9 +120,10 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
   }
 
   /**
-   * Override to tag restored tabs with the currently attached workspace.
-   * `workspaceHandle` is intentionally not persisted — fidelity across boots
-   * is best-effort and tabs adopt whatever workspace is active at restore time.
+   * Restores persisted per-tab workspace handles and protocol drafts. Legacy
+   * entries without a handle fall back to the workspace attached before the
+   * snapshot is loaded; the v3 migration normally supplies the missing team
+   * identity before this method runs.
    *
    * Iterates via `tabMap` so writes go through the reactive proxy.
    */
@@ -111,10 +132,16 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
   ): void {
     super.loadTabsFromPersistedState(data)
 
-    const workspace = this._attachedWorkspace.value
+    const fallbackWorkspace = data.workspace ?? this._attachedWorkspace.value
     for (const id of this.tabMap.keys()) {
       const stored = this.tabMap.get(id)
-      if (stored) stored.workspaceHandle = workspace
+      const persistedEntry = data?.orderedDocs.find(
+        (entry) => entry.tabID === id
+      )
+      if (stored) {
+        stored.workspaceHandle =
+          persistedEntry?.workspaceHandle ?? fallbackWorkspace
+      }
     }
 
     // Rehydrate opposite-protocol shadow drafts (the base loader only
@@ -124,6 +151,10 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
         const stored = this.tabMap.get(entry.tabID)
         if (stored) stored.protocolDrafts = entry.protocolDrafts
       }
+    }
+
+    if (data.workspace) {
+      this.restoreWorkspaceIdentity(data.workspace)
     }
   }
 
@@ -185,12 +216,14 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
   // override persistableTabState to remove response from the document
   public override persistableTabState = computed(() => ({
     lastActiveTabID: this.currentTabID.value,
+    workspace: this._attachedWorkspace.value,
     orderedDocs: this.tabOrdering.value.map((tabID) => {
       const tab = this.tabMap.get(tabID)! // tab ordering is guaranteed to have value for this key
 
       // Persist the opposite-protocol shadow draft (if any) so the unsaved
       // pre-switch request survives a page refresh like the document does
       const protocolDrafts = tab.protocolDrafts
+      const workspaceHandle = tab.workspaceHandle
 
       if (
         tab.document.type === "example-response" ||
@@ -200,6 +233,7 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
           tabID: tab.id,
           doc: tab.document,
           protocolDrafts,
+          workspaceHandle,
         }
       }
 
@@ -239,6 +273,7 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
             },
           },
           protocolDrafts,
+          workspaceHandle,
         }
       }
 
@@ -255,6 +290,7 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
                 : tab.document.testResults,
           },
           protocolDrafts,
+          workspaceHandle,
         }
       }
 
@@ -273,6 +309,7 @@ export class WorkspaceTabsService extends TabService<HoppTabDocument> {
               : tab.document.testResults,
         },
         protocolDrafts,
+        workspaceHandle,
       }
     }),
   }))

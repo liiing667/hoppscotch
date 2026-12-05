@@ -128,6 +128,39 @@ export class WorkspaceService extends Service<WorkspaceServiceEvent> {
 
     // Watch for workspace changes and update team collection service and documentation service accordingly
     this.setupWorkspaceSync()
+
+    // The tab persistence layer reconstructs workspace identity from a saved
+    // snapshot (including pre-identity snapshots migrated from
+    // REMEMBERED_TEAM_ID/team save contexts). Restore the switcher selection
+    // from that signal before the user sees the restored tab strip.
+    // The property is always a Vue ref in production. The truthiness guard
+    // also keeps lightweight test doubles that only implement attachToWorkspace.
+    if (this.workspaceTabsService.restoredWorkspace) {
+      watch(
+        this.workspaceTabsService.restoredWorkspace,
+        (restoredWorkspace) => {
+          if (!restoredWorkspace) return
+
+          if (
+            this.areWorkspacesEqual(
+              restoredWorkspace,
+              this._currentWorkspace.value
+            )
+          ) {
+            return
+          }
+
+          applyLocalState(
+            "REMEMBERED_TEAM_ID",
+            restoredWorkspace.type === "team"
+              ? restoredWorkspace.teamID
+              : undefined
+          )
+          this.changeWorkspace(restoredWorkspace)
+        },
+        { immediate: true }
+      )
+    }
   }
 
   /**
