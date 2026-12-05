@@ -14,6 +14,12 @@ import {
   UPDATE_STATE_STORE_KEY,
 } from "@hoppscotch/common/platform/update-state"
 import type { Instance } from "@hoppscotch/common/platform/instance"
+import {
+  MAX_RECENT_INSTANCES,
+  mergeRecentInstance,
+  refreshRecentInstanceMetadata,
+  removeRecentInstanceByIdentity,
+} from "@hoppscotch/common/platform/recent-instances"
 import { Log } from "@hoppscotch/common/kernel/log"
 
 import { Store } from "~/kernel/store"
@@ -376,47 +382,78 @@ export class DesktopPersistenceService {
 }
 
 /**
+ * Serializes every read-modify-write against the recent-instances resource.
+ *
+ * The store itself only offers whole-value `get`/`set`, so an update is
+ * inherently a read-modify-write. Without serialization, two near-simultaneous
+ * adds each read the same pre-update list, and the second write overwrites
+ * the first, silently dropping one of the instances ("only the last one is
+ * kept"). Chaining the operations on a shared promise queue makes each
+ * transaction observe the previous transaction's committed list.
+ */
+let recentInstancesQueue: Promise<unknown> = Promise.resolve()
+
+function enqueueRecentInstancesTransaction<T>(
+  transaction: () => Promise<T>
+): Promise<T> {
+  const run = recentInstancesQueue.then(transaction, transaction)
+  // Keep the chain alive for the next caller even if this transaction
+  // rejects; the rejection still propagates through `run`.
+  recentInstancesQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+/**
  * Adds an instance to the recent list, preserving the "most-recent-first,
- * max 10, deduplicated by kind+serverUrl" invariants. Kept as a free
- * function over the resource rather than a method on the service so the
- * data-access concern (the resource) stays separate from the business
- * rules (dedupe, sort, trim).
+ * max 10, deduplicated by the compound kind+serverUrl identity" invariants.
+ * The business rules live in common's `mergeRecentInstance`; this function
+ * only owns the serialized read-modify-write over the resource.
  */
 export async function addRecentInstance(
   recent: StoreResource<Instance[]>,
   instance: Instance
 ): Promise<void> {
-  const current = await recent.get()
-  const now = new Date().toISOString()
-  const existingIndex = current.findIndex(
-    (i) => i.kind === instance.kind && i.serverUrl === instance.serverUrl
-  )
-
-  const merged =
-    existingIndex >= 0
-      ? current.map((existing, index) =>
-          index === existingIndex ? { ...instance, lastUsed: now } : existing
-        )
-      : [{ ...instance, lastUsed: now }, ...current]
-
-  const next = [...merged]
-    .sort(
-      (a, b) => new Date(b.lastUsed).getTime() - new Date(a.lastUsed).getTime()
+  await enqueueRecentInstancesTransaction(async () => {
+    const current = await recent.get()
+    await recent.set(
+      mergeRecentInstance(current, instance, undefined, MAX_RECENT_INSTANCES)
     )
-    .slice(0, 10)
-
-  await recent.set(next)
+  })
 }
 
 /**
- * Removes an instance from the recent list by `serverUrl`. Absent entries
- * are silently ignored.
+ * Removes an instance from the recent list by its compound kind+serverUrl
+ * identity. Other instance kinds registered against the same server URL are
+ * left untouched. Absent entries are silently ignored.
  */
 export async function removeRecentInstance(
   recent: StoreResource<Instance[]>,
-  serverUrl: string
+  instance: Pick<Instance, "kind" | "serverUrl">
 ): Promise<void> {
-  const current = await recent.get()
-  const filtered = current.filter((i) => i.serverUrl !== serverUrl)
-  await recent.set(filtered)
+  await enqueueRecentInstancesTransaction(async () => {
+    const current = await recent.get()
+    await recent.set(removeRecentInstanceByIdentity(current, instance))
+  })
+}
+
+/**
+ * Refreshes the mutable metadata (version, bundle name, last-used timestamp)
+ * of a single recent entry, keyed on its compound identity. Other entries —
+ * including a different instance kind on the same server URL — are left
+ * untouched. Shares the recent-instances transaction queue so the update
+ * cannot interleave with a concurrent add or remove. Absent entries are a
+ * no-op rather than an implicit insert.
+ */
+export async function updateRecentInstanceMetadata(
+  recent: StoreResource<Instance[]>,
+  instance: Pick<Instance, "kind" | "serverUrl"> &
+    Partial<Pick<Instance, "version" | "bundleName">>
+): Promise<void> {
+  await enqueueRecentInstancesTransaction(async () => {
+    const current = await recent.get()
+    await recent.set(refreshRecentInstanceMetadata(current, instance))
+  })
 }

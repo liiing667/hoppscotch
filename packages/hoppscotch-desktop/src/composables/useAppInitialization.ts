@@ -4,7 +4,10 @@ import { load, download, close } from "@hoppscotch/plugin-appload"
 import { getVersion } from "@tauri-apps/api/app"
 import { invoke } from "@tauri-apps/api/core"
 
-import { DesktopPersistenceService } from "~/services/persistence.service"
+import {
+  DesktopPersistenceService,
+  updateRecentInstanceMetadata,
+} from "~/services/persistence.service"
 import { InstanceStoreMigrationService } from "~/services/instance-store-migration.service"
 import type {
   Instance,
@@ -236,19 +239,14 @@ export function useAppInitialization() {
           version: dlResp.version,
           bundleName: dlResp.bundleName,
         }
-        const normUrl = normalizeServerUrl
         try {
-          const recentInstances = await persistence.recentInstances.get()
-          await persistence.recentInstances.set(
-            recentInstances.map((r) =>
-              normUrl(r.serverUrl) === normUrl(updatedInstance.serverUrl)
-                ? {
-                    ...r,
-                    version: dlResp.version,
-                    bundleName: dlResp.bundleName,
-                  }
-                : r
-            )
+          // Keyed on the compound kind+serverUrl identity and serialized on
+          // the persistence service's recent-list queue, so the metadata
+          // refresh neither hits another kind on the same server nor
+          // interleaves with a concurrent add/remove.
+          await updateRecentInstanceMetadata(
+            persistence.recentInstances,
+            updatedInstance
           )
         } catch (syncErr) {
           console.error("Failed to sync recent instance version:", syncErr)

@@ -32,6 +32,14 @@ import {
   InstancePlatformDef,
   VENDORED_INSTANCE_CONFIG,
 } from "@hoppscotch/common/platform/instance"
+import {
+  getInstanceIdentity,
+  isSameInstanceIdentity,
+  mergeRecentInstance,
+  normalizeRecentInstances,
+  refreshRecentInstanceMetadata,
+  removeRecentInstanceByIdentity,
+} from "@hoppscotch/common/platform/recent-instances"
 
 import { Store } from "@app/kernel/store"
 import { getKernelMode } from "@hoppscotch/kernel"
@@ -72,6 +80,15 @@ export class DesktopInstanceService
   private recentInstances$ = new BehaviorSubject<RecentInstances>(
     this.getDefaultRecentInstances()
   )
+
+  // Serializes every read-modify-write against the recent-instances list.
+  // The store only supports whole-value get/set, so two near-simultaneous
+  // adds would otherwise each read the same pre-update list and the second
+  // write would silently overwrite the first (only the last-joined instance
+  // survived). Chaining transactions on this queue makes each one observe
+  // the previously committed list. Removes share the same queue so they can
+  // never interleave with an in-flight add either.
+  private recentInstancesQueue: Promise<unknown> = Promise.resolve()
 
   // A connect or a download is numbered when it starts, and
   // `connectingAttempt` is the number of the attempt that set the
@@ -812,9 +829,10 @@ export class DesktopInstanceService
   ): TE.TaskEither<string, RecentInstances> {
     console.log("[DEBUG] setRecentInstances called with:", newInstances)
 
-    const limitedInstances = this.config?.maxRecentInstances
-      ? pipe(newInstances, A.takeLeft(this.config.maxRecentInstances))
-      : newInstances
+    const limitedInstances = normalizeRecentInstances(
+      newInstances,
+      this.config?.maxRecentInstances ?? 10
+    )
 
     console.log(
       "[DEBUG] After applying maxRecentInstances limit:",
@@ -856,6 +874,24 @@ export class DesktopInstanceService
         return limitedInstances
       })
     )
+  }
+
+  /**
+   * Runs a recent-list read-modify-write transaction exclusively, chaining it
+   * behind any transaction already in flight. The transaction re-reads the
+   * latest committed list itself rather than trusting a list captured before
+   * its turn, which is what makes concurrent adds and removes compose
+   * correctly instead of clobbering each other.
+   */
+  private enqueueRecentInstancesTransaction<A>(
+    transaction: () => Promise<A>
+  ): Promise<A> {
+    const run = this.recentInstancesQueue.then(transaction, transaction)
+    this.recentInstancesQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
   }
 
   private normalizeUrlE(url: string): E.Either<string, string> {
@@ -1243,21 +1279,25 @@ export class DesktopInstanceService
   }
 
   private removeFromRecentInstancesTE(
-    serverUrl: string
+    target: Instance
   ): TE.TaskEither<string, RecentInstances> {
-    return pipe(
-      this.recentInstances$.value,
-      A.filter((i) => {
-        // NOTE: Never remove vendored instances from recent instances list.
-        if (i.kind === "vendored") {
-          console.log(
-            `[InstanceService] Preserving vendored instance: ${i.displayName}`
-          )
-          return true
+    // Runs on the shared recent-instances queue so the removal re-reads the
+    // latest committed list and cannot interleave with a concurrent add.
+    // The filter keys on the compound kind+serverUrl identity: another
+    // instance kind registered against the same server URL must survive.
+    return TE.fromTask(() =>
+      this.enqueueRecentInstancesTransaction(async () => {
+        const current = this.recentInstances$.value
+        // The shared helper keys on the compound identity (so sibling kinds
+        // on the same server URL survive) and always preserves vendored
+        // built-in entries.
+        const filtered = removeRecentInstanceByIdentity(current, target)
+        const result = await this.setRecentInstances(filtered)()
+        if (E.isLeft(result)) {
+          throw new Error(result.left)
         }
-        return i.serverUrl !== serverUrl
-      }),
-      (filtered) => this.setRecentInstances(filtered)
+        return result.right
+      })
     )
   }
 
@@ -1275,9 +1315,7 @@ export class DesktopInstanceService
             TE.chain((response) =>
               this.validateRemoveResponseTE(response, instance.displayName)
             ),
-            TE.chainFirst(() =>
-              this.removeFromRecentInstancesTE(instance.serverUrl)
-            ),
+            TE.chainFirst(() => this.removeFromRecentInstancesTE(instance)),
             TE.map((): OperationResult => ({
               success: true,
               message: `Successfully removed ${instance.displayName}`,
@@ -1293,13 +1331,22 @@ export class DesktopInstanceService
         () => clear(),
         (error) => `Failed to clear cache: ${error}`
       ),
-      TE.chainFirst(() => {
-        const vendoredInstance = this.recentInstances$.value.find(
-          (i) => i.kind === "vendored"
+      TE.chainFirst(() =>
+        TE.fromTask(() =>
+          this.enqueueRecentInstancesTransaction(async () => {
+            const vendoredInstance = this.recentInstances$.value.find(
+              (i) => i.kind === "vendored"
+            )
+            const instancesToKeep = vendoredInstance
+              ? [vendoredInstance]
+              : []
+            const result = await this.setRecentInstances(instancesToKeep)()
+            if (E.isLeft(result)) {
+              throw new Error(result.left)
+            }
+          })
         )
-        const instancesToKeep = vendoredInstance ? [vendoredInstance] : []
-        return this.setRecentInstances(instancesToKeep)
-      }),
+      ),
       TE.map((): OperationResult => ({
         success: true,
         message: "Cache cleared successfully",
@@ -1314,7 +1361,7 @@ export class DesktopInstanceService
     displayName?: string
   ): TE.TaskEither<string, Instance> {
     return pipe(
-      this.findInstanceByUrl(serverUrl),
+      this.findInstance(serverUrl, instanceKind),
       O.fold(
         () => {
           console.log(
@@ -1352,27 +1399,26 @@ export class DesktopInstanceService
       `[InstanceService] Adding to recent instances: ${instance.displayName}`
     )
 
-    console.log(
-      "[DEBUG] Current recentInstances$ before adding:",
-      this.recentInstances$.value
-    )
-
-    return pipe(
-      this.recentInstances$.value,
-      A.prepend(instance),
-      (withNew) => {
-        console.log("[DEBUG] After prepending:", withNew)
-        return withNew
-      },
-      sortByLastUsedDesc,
-      (afterSort) => {
-        console.log("[DEBUG] After sorting:", afterSort)
-        return afterSort
-      },
-      (updated) => {
-        console.log("[DEBUG] About to save to store:", updated)
-        return this.setRecentInstances(updated)
-      }
+    // Queued so two near-simultaneous joins each observe the other's
+    // committed list instead of both prepending onto the same stale snapshot
+    // (which dropped the first-joined instance).
+    return TE.fromTask(() =>
+      this.enqueueRecentInstancesTransaction(async () => {
+        const current = this.recentInstances$.value
+        // `mergeRecentInstance` owns the compound-identity dedupe,
+        // most-recent-first ordering and ten-entry cap.
+        const merged = mergeRecentInstance(
+          current,
+          instance,
+          undefined,
+          this.config?.maxRecentInstances ?? 10
+        )
+        const result = await this.setRecentInstances(merged)()
+        if (E.isLeft(result)) {
+          throw new Error(result.left)
+        }
+        return result.right
+      })
     )
   }
 
@@ -1407,27 +1453,23 @@ export class DesktopInstanceService
     )
   }
 
-  private findInstanceByUrl(serverUrl: string): O.Option<Instance> {
-    const extractHost = (url: string): string =>
-      url.startsWith("app://")
-        ? url.split("/")[2]
-        : pipe(
-            E.tryCatch(
-              () => new URL(url).host,
-              () => url
-            ),
-            E.getOrElse((fallback) => fallback)
-          )
-
-    const targetHost = extractHost(serverUrl)
+  private findInstance(
+    serverUrl: string,
+    instanceKind: InstanceKind
+  ): O.Option<Instance> {
+    // Keyed on the compound identity: an existing entry is only reused when
+    // both its kind and its server URL match. A different instance kind on
+    // the same host is a separate record and has to go through its own
+    // download instead of silently loading the other kind's bundle.
+    const target = { kind: instanceKind, serverUrl }
 
     console.log(
-      `[InstanceService] Looking up ${targetHost} in ${JSON.stringify(this.recentInstances$.value, null, 2)}`
+      `[InstanceService] Looking up ${getInstanceIdentity(target)} in ${JSON.stringify(this.recentInstances$.value, null, 2)}`
     )
 
     return pipe(
       this.recentInstances$.value,
-      A.findFirst((instance) => extractHost(instance.serverUrl) === targetHost)
+      A.findFirst((instance) => isSameInstanceIdentity(instance, target))
     )
   }
 
@@ -1438,20 +1480,24 @@ export class DesktopInstanceService
       `[InstanceService] Updating last used for: ${instance.displayName}`
     )
 
+    // Queued and keyed on the compound identity: refreshing one instance kind
+    // must not touch another kind registered against the same server URL.
     return pipe(
-      this.recentInstances$.value,
-      A.map((i) =>
-        i.serverUrl === instance.serverUrl
-          ? {
-              ...i,
-              version: instance.version,
-              bundleName: instance.bundleName,
-              lastUsed: new Date().toISOString(),
-            }
-          : i
+      TE.fromTask(() =>
+        this.enqueueRecentInstancesTransaction(async () => {
+          const current = this.recentInstances$.value
+          const updated = refreshRecentInstanceMetadata(current, {
+            kind: instance.kind,
+            serverUrl: instance.serverUrl,
+            version: instance.version,
+            bundleName: instance.bundleName,
+          })
+          const result = await this.setRecentInstances(updated)()
+          if (E.isLeft(result)) {
+            throw new Error(result.left)
+          }
+        })
       ),
-      sortByLastUsedDesc,
-      (updated) => this.setRecentInstances(updated),
       TE.map(() => undefined)
     )
   }

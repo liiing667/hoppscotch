@@ -189,3 +189,6 @@ devenv.local.nix
 .aider*
 .windsurfrules
 .agents
+
+# Local offline verification scratch space (esbuild bundles, repro scripts)
+.tmp-tsx/
