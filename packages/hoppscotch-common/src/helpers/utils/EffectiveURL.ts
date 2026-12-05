@@ -266,6 +266,7 @@ export const resolvesEnvsInBody = (
       body: body.body.map(
         (entry) =>
           <FormDataKeyValue>{
+            ...entry,
             active: entry.active,
             isFile: entry.isFile,
             key: parseTemplateString(entry.key, env.variables, false, true),

@@ -942,6 +942,8 @@
     "import_summary_script_found": "script found but not imported",
     "import_summary_scripts_found": "scripts found but not imported",
     "import_summary_enable_experimental_sandbox": "To import Postman scripts, enable 'Experimental scripting sandbox' in settings. Note: This feature is experimental.",
+    "import_summary_files_to_restore_title": "Files to restore",
+    "import_summary_files_to_restore_description": "These multipart file fields came from a collection that only stores the original local file name or path. Hoppscotch cannot read that path from the browser. Open the request editor and choose the original file to restore each field before running the request.",
     "cors_error_modal": {
       "title": "CORS Error Detected",
       "description": "The import failed due to CORS (Cross-Origin Resource Sharing) restrictions imposed by the server.",
@@ -1201,6 +1203,11 @@
     "add": "Add Request",
     "authorization": "Authorization",
     "body": "Request Body",
+    "multipart_file_placeholder": "Imported local file",
+    "multipart_file_restore": "Choose file to restore",
+    "multipart_file_restore_hint": "Open the Body tab and choose the original local file for each listed field before sending.",
+    "multipart_file_blocked_title": "File field needs to be restored",
+    "multipart_file_blocked_description": "This multipart request contains an imported file reference without its file content. The request was not sent.",
     "choose_language": "Choose language",
     "content_type": "Content Type",
     "content_type_titles": {

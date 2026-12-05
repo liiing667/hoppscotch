@@ -2,11 +2,12 @@
   <div class="relative flex flex-1 flex-col">
     <div
       v-if="doc.response?.type === 'network_fail'"
-      class="sticky top-0 z-50 flex-none flex-shrink-0 items-center justify-center whitespace-nowrap bg-primary p-4"
+      data-testid="runner-network-error"
+      class="sticky top-0 z-50 flex-none flex-shrink-0 items-center justify-center whitespace-normal break-words bg-primary p-4 text-center"
     >
       <span class="text-secondary">
         {{ t("response.status") }}:
-        <span class="text-red-500">{{ doc.error }}</span>
+        <span class="text-red-500">{{ networkErrorMessage }}</span>
       </span>
     </div>
     <HttpResponseMeta
@@ -77,4 +78,13 @@ const loading = computed(
   // during test execution (when testResults is null)
   () => doc.value.response?.type === "loading" || doc.value.testResults === null
 )
+
+const networkErrorMessage = computed(() => {
+  if (doc.value.response?.type !== "network_fail") return ""
+
+  const error = doc.value.response.error
+  if (error instanceof Error) return error.message
+  if (typeof error === "string" && error.length > 0) return error
+  return doc.value.error || t("error.network_fail")
+})
 </script>

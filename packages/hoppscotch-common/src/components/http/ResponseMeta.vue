@@ -53,11 +53,38 @@
         v-if="response.type === 'network_fail'"
         :src="`/images/states/${colorMode.value}/upload_error.svg`"
         :alt="`${t('error.network_fail')}`"
-        :heading="t('error.network_fail')"
-        :text="t('helpers.network_fail')"
+        :heading="
+          unresolvedFileError
+            ? t('request.multipart_file_blocked_title')
+            : t('error.network_fail')
+        "
+        :text="
+          unresolvedFileError
+            ? t('request.multipart_file_blocked_description')
+            : t('helpers.network_fail')
+        "
       >
         <template #body>
+          <div
+            v-if="unresolvedFileError"
+            data-testid="unresolved-multipart-file-error"
+            class="mx-auto max-w-md rounded border border-amber-400/60 bg-amber-50 p-3 text-left text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            <ul class="space-y-1 text-tiny">
+              <li
+                v-for="file in unresolvedFileError.files"
+                :key="`${file.fieldKey}-${file.fileName}`"
+                class="font-mono"
+              >
+                {{ file.fieldKey }} · {{ file.fileName }}
+              </li>
+            </ul>
+            <p class="mt-2 text-tiny text-secondaryLight">
+              {{ t("request.multipart_file_restore_hint") }}
+            </p>
+          </div>
           <AppKernelInterceptor
+            v-else
             class="rounded border border-dividerLight p-2"
           />
         </template>
@@ -145,6 +172,7 @@ import { useService } from "dioc/vue"
 import { InspectionService } from "~/services/inspection"
 import { WorkspaceTabsService } from "~/services/tab/workspace-tabs"
 import IconExternalLink from "~icons/lucide/external-link"
+import { isUnresolvedMultipartFileError } from "~/helpers/utils/multipartFiles"
 
 const t = useI18n()
 const colorMode = useColorMode()
@@ -160,6 +188,13 @@ const props = withDefaults(
     isLoading: false,
   }
 )
+
+const unresolvedFileError = computed(() => {
+  if (props.response?.type !== "network_fail") return null
+  return isUnresolvedMultipartFileError(props.response.error)
+    ? props.response.error
+    : null
+})
 
 /**
  * Gives the response size in a human readable format

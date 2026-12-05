@@ -9,6 +9,7 @@ import {
   HoppRESTRequest,
   getDefaultRESTRequest,
   makeCollection,
+  createImportedFormDataFileEntry,
 } from "@hoppscotch/data"
 import * as E from "fp-ts/Either"
 import { z } from "zod"
@@ -149,17 +150,20 @@ const convertPostDataToHoppBody = (
       body:
         postData.params?.map((param) => {
           return param.fileName
-            ? {
-                active: true,
-                isFile: true as const,
+            ? createImportedFormDataFileEntry({
                 key: param.name,
-                value: [],
-              }
+                active: true,
+                contentType: param.contentType,
+                references: [{ name: param.fileName }],
+              })
             : {
                 active: true,
                 isFile: false as const,
                 key: param.name,
                 value: param.value ?? "",
+                ...(param.contentType
+                  ? { contentType: param.contentType }
+                  : {}),
               }
         }) ?? [],
     }

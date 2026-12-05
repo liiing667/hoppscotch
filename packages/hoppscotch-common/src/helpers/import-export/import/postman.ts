@@ -1,5 +1,6 @@
 import {
   FormDataKeyValue,
+  FormDataFileReference,
   HoppCollection,
   HoppRESTAuth,
   HoppRESTHeader,
@@ -14,6 +15,7 @@ import {
   HoppRESTRequestResponses,
   makeHoppRESTResponseOriginalRequest,
   HoppCollectionVariable,
+  createImportedFormDataFileEntry,
 } from "@hoppscotch/data"
 import * as A from "fp-ts/Array"
 import { pipe } from "fp-ts/function"
@@ -38,6 +40,64 @@ import { IMPORTER_INVALID_FILE_FORMAT } from "."
 const safeParseJSON = (jsonStr: string) => O.tryCatch(() => JSON.parse(jsonStr))
 
 const isPMItem = (x: unknown): x is Item => Item.isItem(x)
+
+type PostmanFormDataParamLike = {
+  key?: unknown
+  value?: unknown
+  type?: unknown
+  src?: unknown
+  fileName?: unknown
+  contentType?: unknown
+  disabled?: unknown
+}
+
+const getPostmanFileReferences = (
+  param: PostmanFormDataParamLike
+): FormDataFileReference[] => {
+  const sourceValues = Array.isArray(param.src)
+    ? param.src
+    : param.src === undefined || param.src === null
+      ? []
+      : [param.src]
+
+  const paths = sourceValues
+    .filter((source): source is string => typeof source === "string")
+    .map((source) => replacePMVarTemplating(source.trim()))
+    .filter(Boolean)
+
+  const references: FormDataFileReference[] = paths.map((path) => ({
+    name: path.split(/[\\/]/).pop() || path,
+    path,
+  }))
+
+  if (typeof param.fileName === "string" && param.fileName.trim()) {
+    const fileName = replacePMVarTemplating(param.fileName.trim())
+    references.unshift({ name: fileName })
+  }
+
+  // Some older/exported collections encode the local reference in `value`
+  // even though the part is marked as a file. Keep it as a recoverable name
+  // rather than turning the file part into an empty text field.
+  if (
+    references.length === 0 &&
+    typeof param.value === "string" &&
+    param.value.trim()
+  ) {
+    const reference = replacePMVarTemplating(param.value.trim())
+    references.push({
+      name: reference.split(/[\\/]/).pop() || reference,
+      path: reference,
+    })
+  }
+
+  const seen = new Set<string>()
+  return references.filter((reference) => {
+    const identity = `${reference.name}\u0000${reference.path ?? ""}`
+    if (seen.has(identity)) return false
+    seen.add(identity)
+    return true
+  })
+}
 
 /**
  * Checks if the Postman collection schema version supports scripts (v2.0+)
@@ -398,15 +458,40 @@ const getHoppReqBody = ({
       body: pipe(
         body.formdata?.all() ?? [],
         A.map(
-          (param) =>
-            <FormDataKeyValue>{
-              key: replacePMVarTemplating(param.key),
-              value: replacePMVarTemplating(
-                param.type === "text" ? String(param.value) : ""
-              ),
-              active: !param.disabled,
-              isFile: false, // TODO: Preserve isFile state ?
+          (param) => {
+            const formParam = param as PostmanFormDataParamLike
+            const key = replacePMVarTemplating(formParam.key ?? "")
+            const active = !formParam.disabled
+            const contentType =
+              typeof formParam.contentType === "string" &&
+              formParam.contentType.trim()
+                ? formParam.contentType
+                : undefined
+
+            if (formParam.type === "file") {
+              return createImportedFormDataFileEntry({
+                key,
+                active,
+                contentType,
+                references: getPostmanFileReferences(formParam),
+              })
             }
+
+            // Missing/unknown types remain text for compatibility with older
+            // Postman exports that omitted `type` on ordinary form fields.
+            const textValue =
+              formParam.type === "text" || formParam.type === undefined
+                ? String(formParam.value ?? "")
+                : ""
+
+            return <FormDataKeyValue>{
+              key,
+              value: replacePMVarTemplating(textValue),
+              active,
+              isFile: false,
+              contentType,
+            }
+          }
         )
       ),
     }

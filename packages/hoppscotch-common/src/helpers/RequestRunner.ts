@@ -1017,7 +1017,14 @@ export async function runTestRunnerRequest(
     const [stream] = createRESTNetworkRequestStream(effectiveRequest)
 
     const requestResult = stream
-      .pipe(filter((res) => res.type === "success" || res.type === "fail"))
+      .pipe(
+        filter(
+          (res) =>
+            res.type === "success" ||
+            res.type === "fail" ||
+            res.type === "network_fail"
+        )
+      )
       .toPromise()
       .then(async (res) => {
         if (res?.type === "success" || res?.type === "fail") {
@@ -1122,6 +1129,35 @@ export async function runTestRunnerRequest(
           return E.right({
             response: res,
             testResult: sandboxTestResult,
+            updatedRequest: finalRequest,
+          })
+        }
+
+        // Preflight/network failures (including unresolved imported file
+        // placeholders) must reach the runner row with their original error
+        // instead of being collapsed into the generic execution-failure branch.
+        if (res?.type === "network_fail") {
+          return E.right({
+            response: res,
+            testResult: {
+              description: "",
+              expectResults: [],
+              tests: [],
+              envDiff: {
+                global: {
+                  additions: [],
+                  deletions: [],
+                  updations: [],
+                },
+                selected: {
+                  additions: [],
+                  deletions: [],
+                  updations: [],
+                },
+              },
+              scriptError: false,
+              consoleEntries: [],
+            },
             updatedRequest: finalRequest,
           })
         }

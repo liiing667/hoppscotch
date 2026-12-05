@@ -103,22 +103,41 @@
             :envs="envs"
             @change="
               updateBodyParam(index, {
+                ...entry,
                 key: $event,
-                value: entry.value,
-                active: entry.active,
-                isFile: entry.isFile,
-                contentType: entry.contentType,
               })
             "
           />
           <div v-if="entry.isFile" class="file-chips-container">
-            <div class="file-chips-wrapper space-x-1">
-              <HoppSmartFileChip
-                v-for="(file, fileIndex) in entry.value"
-                :key="`param-${index}-file-${fileIndex}`"
-              >
-                {{ file.name }}
-              </HoppSmartFileChip>
+            <div class="file-chips-wrapper flex flex-wrap items-center gap-1">
+              <template v-if="hasResolvedFiles(entry)">
+                <HoppSmartFileChip
+                  v-for="(file, fileIndex) in getResolvedFiles(entry)"
+                  :key="`param-${index}-file-${fileIndex}`"
+                >
+                  {{ file.name }}
+                </HoppSmartFileChip>
+              </template>
+              <template v-else>
+                <label
+                  v-for="(reference, referenceIndex) in getFilePlaceholderReferences(
+                    entry
+                  )"
+                  :key="`param-${index}-placeholder-${referenceIndex}`"
+                  :for="`attachment${index}`"
+                  :data-testid="`multipart-file-placeholder-${index}-${referenceIndex}`"
+                  :title="reference.path ?? reference.name"
+                  class="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded border border-amber-400/70 bg-amber-50 px-2 py-1 text-amber-700 transition hover:border-amber-500 hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-400 dark:border-amber-500/50 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:border-amber-400 dark:hover:bg-amber-900/50"
+                >
+                  <IconAlertTriangle class="h-3.5 w-3.5 flex-shrink-0" />
+                  <span class="max-w-[12rem] truncate font-semibold">
+                    {{ reference.name }}
+                  </span>
+                  <span class="text-tiny whitespace-nowrap">
+                    {{ t("request.multipart_file_restore") }}
+                  </span>
+                </label>
+              </template>
             </div>
           </div>
           <span v-else class="flex flex-1">
@@ -130,11 +149,8 @@
               :envs="envs"
               @change="
                 updateBodyParam(index, {
-                  key: entry.key,
+                  ...entry,
                   value: $event,
-                  active: entry.active,
-                  isFile: entry.isFile,
-                  contentType: entry.contentType,
                 })
               "
             />
@@ -151,10 +167,7 @@
               :class="{ 'opacity-50': !entry.active }"
               @change="
                 updateBodyParam(index, {
-                  key: entry.key,
-                  value: entry.value,
-                  active: entry.active,
-                  isFile: entry.isFile,
+                  ...entry,
                   contentType: $event,
                 })
               "
@@ -192,13 +205,10 @@
               color="green"
               @click="
                 updateBodyParam(index, {
-                  key: entry.key,
-                  value: entry.value,
+                  ...entry,
                   active: entry.hasOwnProperty('active')
                     ? !entry.active
                     : false,
-                  isFile: entry.isFile,
-                  contentType: entry.contentType,
                 })
               "
             />
@@ -248,6 +258,7 @@ import IconCircle from "~icons/lucide/circle"
 import IconTrash from "~icons/lucide/trash"
 import IconBulkEdit from "~icons/lucide/edit"
 import IconWrapText from "~icons/lucide/wrap-text"
+import IconAlertTriangle from "~icons/lucide/alert-triangle"
 import { reactive, ref, watch, computed } from "vue"
 import { flow, pipe } from "fp-ts/function"
 import * as O from "fp-ts/Option"
@@ -256,6 +267,8 @@ import {
   FormDataKeyValue,
   HoppRESTReqBody,
   parseRawKeyValueEntriesE,
+  getFormDataFileReferences,
+  isResolvedFormDataFile,
 } from "@hoppscotch/data"
 import { isEqual, clone } from "lodash-es"
 import draggable from "vuedraggable-es"
@@ -607,9 +620,27 @@ const setRequestAttachment = (
     ...entry,
     isFile: true,
     value: Array.from((event.target as HTMLInputElement).files!),
+    fileName: (event.target as HTMLInputElement).files?.[0]?.name,
+    filePath: undefined,
+    fileReferences: Array.from(
+      (event.target as HTMLInputElement).files ?? []
+    ).map((file) => ({ name: file.name })),
   }
   updateBodyParam(index, fileEntry)
 }
+
+const hasResolvedFiles = (entry: FormDataKeyValue): boolean =>
+  isResolvedFormDataFile(entry)
+
+const getResolvedFiles = (entry: FormDataKeyValue): File[] =>
+  entry.isFile && Array.isArray(entry.value)
+    ? entry.value.filter((value): value is File => value instanceof File)
+    : []
+
+const getFilePlaceholderReferences = (
+  entry: FormDataKeyValue
+): ReturnType<typeof getFormDataFileReferences> =>
+  getFormDataFileReferences(entry)
 </script>
 
 <style lang="scss" scoped>

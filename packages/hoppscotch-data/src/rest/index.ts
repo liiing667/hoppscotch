@@ -50,7 +50,14 @@ export {
 
 export { HoppRESTAuthDigest } from "./v/8/auth"
 
-export { FormDataKeyValue } from "./v/9/body"
+export {
+  FormDataKeyValue,
+  FormDataFileReference,
+  createImportedFormDataFileEntry,
+  getFormDataFileReferences,
+  isResolvedFormDataFile,
+  isUnresolvedFormDataFileEntry,
+} from "./v/9/body"
 
 export { HoppRESTReqBody } from "./v/10/body"
 

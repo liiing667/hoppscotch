@@ -682,9 +682,19 @@ export class TestRunnerService extends Service {
         iterationMeta.passedTests += passed
         iterationMeta.failedTests += failed
 
+        const runnerErrorMessage =
+          response.type === "network_fail"
+            ? response.error instanceof Error
+              ? response.error.message
+              : typeof response.error === "string"
+                ? response.error
+                : "Request execution failed"
+            : undefined
+
         // Update request with results and propagate pre-request script changes in the result collection
         this.updateRequestAtPath(tab.value.document.resultCollection!, path, {
           ...updatedRequest,
+          error: runnerErrorMessage,
           testResults: testResult,
           passedTests: passed,
           failedTests: failed,

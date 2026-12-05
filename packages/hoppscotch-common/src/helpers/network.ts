@@ -7,6 +7,7 @@ import { getService } from "~/modules/dioc"
 import { KernelInterceptorService } from "~/services/kernel-interceptor.service"
 import { RESTRequest, RESTResponse } from "~/helpers/kernel/rest"
 import { RelayError } from "@hoppscotch/kernel"
+import { getUnresolvedMultipartFileError } from "~/helpers/utils/multipartFiles"
 
 export type NetworkStrategy = (
   req: EffectiveHoppRESTRequest
@@ -25,6 +26,27 @@ export function createRESTNetworkRequestStream(
     type: "loading",
     req: request,
   })
+
+  // Imported file placeholders have no Blob/File yet. The multipart body
+  // builder otherwise filters them out and would send an empty/invalid body
+  // without any signal. Fail the stream before touching interceptors.
+  const unresolvedFileError = getUnresolvedMultipartFileError(request)
+  if (unresolvedFileError) {
+    const blockedResponse: HoppRESTResponse = {
+      type: "network_fail",
+      req: request,
+      error: unresolvedFileError,
+    }
+
+    // Emit on subscription because callers subscribe after the factory returns.
+    return [
+      new Observable<HoppRESTResponse>((subscriber) => {
+        subscriber.next(blockedResponse)
+        subscriber.complete()
+      }),
+      () => {},
+    ]
+  }
 
   const req = cloneDeep(request)
 

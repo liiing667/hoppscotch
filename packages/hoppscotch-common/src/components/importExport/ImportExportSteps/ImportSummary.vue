@@ -82,6 +82,38 @@
       </div>
     </div>
 
+    <div
+      v-if="unresolvedFiles.length > 0"
+      data-testid="import-file-placeholder-summary"
+      class="mt-6 rounded border border-amber-400/60 bg-amber-50 px-3 py-3 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200"
+    >
+      <p class="flex items-center gap-2 font-semibold">
+        <IconAlertTriangle class="svg-icons h-4 w-4 flex-shrink-0" />
+        {{ t("import.import_summary_files_to_restore_title") }}
+      </p>
+      <p class="ml-6 mt-1 text-sm text-secondaryLight">
+        {{ t("import.import_summary_files_to_restore_description") }}
+      </p>
+      <ul class="ml-6 mt-2 space-y-1 text-tiny">
+        <li
+          v-for="(file, index) in unresolvedFiles"
+          :key="`${file.collectionName}-${file.requestName}-${file.fieldKey}-${index}`"
+          class="flex flex-wrap items-baseline gap-x-2"
+          data-testid="import-file-placeholder-item"
+        >
+          <span class="font-mono text-secondary">
+            {{ file.collectionName }}<template v-if="file.folderPath.length">
+              /{{ file.folderPath.join("/") }}</template
+            >
+            /{{ file.requestName }}
+          </span>
+          <span class="text-secondaryLight">·</span>
+          <span class="font-mono">{{ file.fieldKey }}</span>
+          <span class="font-semibold">{{ file.fileName }}</span>
+        </li>
+      </ul>
+    </div>
+
     <!-- Informational banner for script imports when experimental sandbox is disabled -->
     <div
       v-if="showScriptImportInfo"
@@ -120,7 +152,11 @@ import { HoppCollection, HoppRESTRequest } from "@hoppscotch/data"
 import { computed, Ref, ref, watch } from "vue"
 import { useI18n } from "~/composables/i18n"
 import IconInfo from "~icons/lucide/info"
+import IconAlertTriangle from "~icons/lucide/alert-triangle"
 import { SupportedImportFormat } from "./../types"
+import {
+  collectUnresolvedMultipartFilesInCollections,
+} from "~/helpers/utils/multipartFiles"
 
 const t = useI18n()
 
@@ -189,6 +225,10 @@ const importSourceAndSupportedFeatures: Record<
 }
 
 const featuresWithCount: Ref<FeatureWithCount[]> = ref([])
+
+const unresolvedFiles = computed(() =>
+  collectUnresolvedMultipartFilesInCollections(props.collections)
+)
 
 const countCollections = (collections: HoppCollection[]) => {
   let collectionCount = 0

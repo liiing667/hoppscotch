@@ -942,6 +942,8 @@
     "import_summary_script_found": "发现脚本但未导入",
     "import_summary_scripts_found": "发现脚本但未导入",
     "import_summary_enable_experimental_sandbox": "要导入 Postman 脚本，请在设置中启用“实验性脚本沙盒”。注意：此功能为实验性质。",
+    "import_summary_files_to_restore_title": "待恢复文件",
+    "import_summary_files_to_restore_description": "这些 multipart 文件字段来自仅保存原始本地文件名或路径的集合。浏览器无法直接读取该路径；请在请求编辑器中选择原始文件以恢复每个字段，然后再运行请求。",
     "cors_error_modal": {
       "title": "检测到 CORS 错误",
       "description": "由于服务器施加的 CORS（跨域资源共享）限制，导入失败。",
@@ -1201,6 +1203,11 @@
     "add": "添加请求",
     "authorization": "授权",
     "body": "请求体",
+    "multipart_file_placeholder": "导入的本地文件",
+    "multipart_file_restore": "选择文件以恢复",
+    "multipart_file_restore_hint": "请打开 Body（请求体）标签页，为每个列出的字段重新选择原始本地文件后再发送。",
+    "multipart_file_blocked_title": "文件字段需要恢复",
+    "multipart_file_blocked_description": "该 multipart 请求包含导入的文件引用，但没有文件内容；请求未发送。",
     "choose_language": "选择语言",
     "content_type": "内容类型",
     "content_type_titles": {

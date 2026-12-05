@@ -10,6 +10,8 @@ import {
   knownContentTypes,
   makeCollection,
   makeRESTRequest,
+  createImportedFormDataFileEntry,
+  FormDataFileReference,
 } from "@hoppscotch/data"
 
 import * as A from "fp-ts/Array"
@@ -146,6 +148,78 @@ const getHoppReqAuth = (req: InsomniaRequestResource): HoppRESTAuth => {
   return { authType: "none", authActive: true }
 }
 
+type InsomniaFormParamLike = {
+  name?: unknown
+  value?: unknown
+  disabled?: unknown
+  type?: unknown
+  fileName?: unknown
+  src?: unknown
+  contentType?: unknown
+}
+
+const asInsomniaFormParam = (param: unknown): InsomniaFormParamLike =>
+  (param ?? {}) as InsomniaFormParamLike
+
+const templatedInsomniaValue = (value: unknown): string =>
+  String(replaceVarTemplating(value) ?? "")
+
+const getInsomniaContentType = (param: unknown): string | undefined => {
+  const contentType = asInsomniaFormParam(param).contentType
+  return typeof contentType === "string" && contentType.trim()
+    ? contentType
+    : undefined
+}
+
+const isInsomniaFileParam = (param: unknown): boolean => {
+  const formParam = asInsomniaFormParam(param)
+  return (
+    formParam.type === "file" ||
+    (typeof formParam.fileName === "string" && formParam.fileName.trim() !== "")
+  )
+}
+
+const getInsomniaFileReferences = (
+  param: unknown
+): FormDataFileReference[] => {
+  const formParam = asInsomniaFormParam(param)
+  const rawSources = Array.isArray(formParam.src)
+    ? formParam.src
+    : formParam.src === undefined || formParam.src === null
+      ? []
+      : [formParam.src]
+
+  const paths = rawSources
+    .filter((source): source is string => typeof source === "string")
+    .map((source) => templatedInsomniaValue(source.trim()))
+    .filter(Boolean)
+
+  const references: FormDataFileReference[] = paths.map((path) => ({
+    name: path.split(/[\\/]/).pop() || path,
+    path,
+  }))
+
+  if (typeof formParam.fileName === "string" && formParam.fileName.trim()) {
+    references.unshift({
+      name: templatedInsomniaValue(formParam.fileName.trim()),
+    })
+  }
+
+  if (
+    references.length === 0 &&
+    typeof formParam.value === "string" &&
+    formParam.value.trim()
+  ) {
+    const reference = templatedInsomniaValue(formParam.value.trim())
+    references.push({
+      name: reference.split(/[\\/]/).pop() || reference,
+      path: reference,
+    })
+  }
+
+  return references
+}
+
 const getHoppReqBody = (req: InsomniaRequestResource): HoppRESTReqBody => {
   if (!req.body) return { contentType: null, body: null }
 
@@ -162,12 +236,28 @@ const getHoppReqBody = (req: InsomniaRequestResource): HoppRESTReqBody => {
     return {
       contentType: "multipart/form-data",
       body:
-        req.body.params?.map((param) => ({
-          key: replaceVarTemplating(param.name),
-          value: replaceVarTemplating(param.value ?? ""),
-          active: !(param.disabled ?? false),
-          isFile: false,
-        })) ?? [],
+        req.body.params?.map((param) => {
+          const key = replaceVarTemplating(param.name)
+          const active = !(param.disabled ?? false)
+          const contentType = getInsomniaContentType(param)
+
+          if (isInsomniaFileParam(param)) {
+            return createImportedFormDataFileEntry({
+              key,
+              active,
+              contentType,
+              references: getInsomniaFileReferences(param),
+            })
+          }
+
+          return {
+            key,
+            value: replaceVarTemplating(param.value ?? ""),
+            active,
+            isFile: false as const,
+            ...(contentType ? { contentType } : {}),
+          }
+        }) ?? [],
     }
   } else if (req.body.mimeType === "application/x-www-form-urlencoded") {
     return {
